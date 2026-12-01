@@ -16,6 +16,7 @@
   let queued = false;
   let animation = 0;
   let timer = null;
+  let mutationTimer = null;
   let resizeObserver = null;
   let observedVideo = null;
   let lastAnnouncement = "";
@@ -528,6 +529,7 @@
   function refresh() {
     queued = false;
     animation = 0;
+    clearTimers();
 
     if (!alive || document.hidden) {
       if (host) style(host, "display", "none");
@@ -538,6 +540,18 @@
     fitNtv();
     tellParent();
     updateFrames();
+
+    // Fullscreen hides our button, so video/ancestor measurements are unused.
+    // Keep frame context and fitting up to date for embedded/replaced players.
+    if (fullscreen()) {
+      selected = null;
+      if (resizeObserver && observedVideo) {
+        resizeObserver.unobserve(observedVideo);
+      }
+      observedVideo = null;
+      if (host) style(host, "display", "none");
+      return;
+    }
 
     const candidate = bestVideo();
     selected = candidate?.video || null;
@@ -551,7 +565,6 @@
     if (host) {
       if (
         !candidate ||
-        fullscreen() ||
         candidate.box.right - candidate.box.left < 142 ||
         candidate.box.bottom - candidate.box.top < 64
       ) {
@@ -587,12 +600,16 @@
       }
     }
 
-    if (timer) clearTimeout(timer);
-    timer = null;
-
     if (selected || document.querySelector("iframe,frame")) {
       timer = setTimeout(schedule, 1200);
     }
+  }
+
+  function clearTimers() {
+    if (timer !== null) clearTimeout(timer);
+    if (mutationTimer !== null) clearTimeout(mutationTimer);
+    timer = null;
+    mutationTimer = null;
   }
 
   function schedule() {
@@ -602,7 +619,18 @@
     animation = requestAnimationFrame(refresh);
   }
 
-  const observer = new MutationObserver(schedule);
+  function scheduleMutation() {
+    if (mutationTimer !== null || !alive || document.hidden) return;
+
+    // Chat, clocks and player UI can change many times a second. Batch these
+    // scans; input, media, scroll and resize events still update immediately.
+    mutationTimer = setTimeout(() => {
+      mutationTimer = null;
+      schedule();
+    }, 250);
+  }
+
+  const observer = new MutationObserver(scheduleMutation);
   observer.observe(document, {childList: true, subtree: true});
 
   if (typeof ResizeObserver === "function") {
@@ -635,8 +663,7 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
+    clearTimers();
 
     if (document.hidden) {
       cancelAnimationFrame(animation);
@@ -654,8 +681,7 @@
   });
 
   window.addEventListener("pagehide", () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
+    clearTimers();
     alive = false;
 
     cancelAnimationFrame(animation);
