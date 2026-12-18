@@ -37,6 +37,7 @@ class BrowserApp : Application() {
     }
 
     companion object {
+        private const val TAG = "TVBrowser"
         private var runtime: GeckoRuntime? = null
         private var executor: GeckoWebExecutor? = null
         private var lastSearchConnect = -30000L
@@ -45,7 +46,15 @@ class BrowserApp : Application() {
         fun getRuntime(context: Context): GeckoRuntime {
             check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
 
-            return runtime ?: GeckoRuntime.create(
+            runtime?.let {
+                Log.d(TAG, "GECKO_RUNTIME_REUSED")
+                return it
+            }
+
+            val startedAt = SystemClock.elapsedRealtime()
+            Log.i(TAG, "GECKO_RUNTIME_CREATE_BEGIN")
+
+            return GeckoRuntime.create(
                 context.applicationContext,
                 GeckoRuntimeSettings.Builder()
                     .extensionsWebAPIEnabled(true)
@@ -53,22 +62,66 @@ class BrowserApp : Application() {
                     .build()
             ).also {
                 runtime = it
+                Log.i(
+                    TAG,
+                    "GECKO_RUNTIME_CREATE_RETURN " +
+                        "elapsed=${SystemClock.elapsedRealtime() - startedAt}ms"
+                )
 
                 // Local content scripts only. Page loading does not wait for installation.
                 it.webExtensionController.ensureBuiltIn(
                     "resource://android/assets/tv-video/",
                     "tv-video@mom-browser.local"
                 ).accept(
-                    { Log.i("TVBrowser", "TV video controls ready") },
+                    { Log.i(TAG, "TV video controls ready") },
                     { error ->
-                        Log.e("TVBrowser", "TV video controls could not load", error)
+                        Log.e(TAG, "TV video controls could not load", error)
                     }
                 )
             }
         }
 
+        /**
+         * GeckoView 150+ no longer prelaunches a content process when the runtime is created.
+         * Warm it up before the first navigation when Android is not reporting low memory.
+         * GeckoRuntime.warmUp() is idempotent, so callers can safely use lifecycle and
+         * navigation entry points without creating multiple preallocated processes.
+         */
+        @JvmStatic
+        fun warmUpIfMemoryAllows(context: Context, reason: String) {
+            check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+
+            try {
+                val memory = ActivityManager.MemoryInfo()
+                context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+
+                if (memory.lowMemory) {
+                    Log.i(
+                        TAG,
+                        "GECKO_WARMUP_SKIPPED reason=$reason lowMemory=true " +
+                            "available=${memory.availMem / 1048576}MiB"
+                    )
+                    return
+                }
+
+                val startedAt = SystemClock.elapsedRealtime()
+                getRuntime(context).warmUp()
+                Log.i(
+                    TAG,
+                    "GECKO_WARMUP_REQUESTED reason=$reason " +
+                        "available=${memory.availMem / 1048576}MiB " +
+                        "elapsed=${SystemClock.elapsedRealtime() - startedAt}ms"
+                )
+            } catch (error: Exception) {
+                Log.w(TAG, "GECKO_WARMUP_FAILED reason=$reason", error)
+            }
+        }
+
         /** A connection only: no results page, query, or extra browser session is loaded. */
         fun prepareSearchConnection(context: Context) {
+            // Address entry gives Gecko time to prepare while the user types.
+            warmUpIfMemoryAllows(context, "address-focus")
+
             val now = SystemClock.elapsedRealtime()
             if (now - lastSearchConnect < 30000) return
             lastSearchConnect = now
@@ -79,7 +132,7 @@ class BrowserApp : Application() {
                 val web = executor ?: GeckoWebExecutor(getRuntime(context)).also { executor = it }
                 web.speculativeConnect("https://www.google.com")
             } catch (error: Exception) {
-                Log.d("TVBrowser", "Search connection preparation skipped", error)
+                Log.d(TAG, "Search connection preparation skipped", error)
             }
         }
 
