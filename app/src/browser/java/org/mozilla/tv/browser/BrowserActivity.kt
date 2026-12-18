@@ -77,6 +77,7 @@ class BrowserActivity : AppCompatActivity() {
     private val backgroundDiscards = mutableSetOf<GeckoSession>()
     private val savedStates = mutableMapOf<GeckoSession, String>()
     private val savedStateUrls = mutableMapOf<GeckoSession, String>()
+    private val navigationRequestedAt = mutableMapOf<GeckoSession, Long>()
     private var pausedForBackground = false
     private var restorePageFocus = false
     private var deferredVisit: Pair<String, String?>? = null
@@ -110,6 +111,8 @@ class BrowserActivity : AppCompatActivity() {
     private val permissionDialogs = mutableMapOf<AlertDialog, () -> Unit>()
 
     override fun onCreate(state: Bundle?) {
+        val activityStartedAt = SystemClock.elapsedRealtime()
+        Log.i(TAG, "ACTIVITY_CREATE_BEGIN")
         super.onCreate(state)
 
         window.setFlags(
@@ -180,8 +183,14 @@ class BrowserActivity : AppCompatActivity() {
         container.addView(errorCover, FrameLayout.LayoutParams(-1, -1))
         errorCover.visibility = View.GONE
 
+        val sessionOpenAt = SystemClock.elapsedRealtime()
         sessions.add(makeSession().also { it.open(runtime) })
         gecko.setSession(session)
+        Log.i(
+            TAG,
+            "GECKO_SESSION_OPEN_DISPATCH " +
+                "elapsed=${SystemClock.elapsedRealtime() - sessionOpenAt}ms"
+        )
 
         root.scrollPage = { x, y, dx, dy ->
             val origin = IntArray(2)
@@ -311,6 +320,11 @@ class BrowserActivity : AppCompatActivity() {
         }
 
         updateButtons()
+        Log.i(
+            TAG,
+            "ACTIVITY_CREATE_COMPLETE " +
+                "elapsed=${SystemClock.elapsedRealtime() - activityStartedAt}ms"
+        )
     }
 
     private fun makeSession(): GeckoSession {
@@ -408,9 +422,13 @@ class BrowserActivity : AppCompatActivity() {
             ): GeckoResult<String>? {
                 if (closed || !sessions.contains(s)) return null
 
+                val requestedAt = navigationRequestedAt.remove(s)
+                val requestDelay = requestedAt?.let {
+                    " requestToError=${SystemClock.elapsedRealtime() - it}ms"
+                }.orEmpty()
                 Log.e(
                     TAG,
-                    "Load failed category=${error.category} code=${error.code}"
+                    "Load failed category=${error.category} code=${error.code}$requestDelay"
                 )
 
                 val message = when (error.code) {
@@ -493,7 +511,20 @@ class BrowserActivity : AppCompatActivity() {
 
                 failures.remove(s)
                 urls[s] = url
-                if (s == session) navigationStartedAt = SystemClock.elapsedRealtime()
+                if (s == session) {
+                    val pageStartedAt = SystemClock.elapsedRealtime()
+                    navigationStartedAt = pageStartedAt
+                    val requestedAt = navigationRequestedAt[s]
+                    if (requestedAt != null) {
+                        Log.i(
+                            TAG,
+                            "NAV_PAGE_START host=${Uri.parse(url).host} " +
+                                "requestToPageStart=${pageStartedAt - requestedAt}ms"
+                        )
+                    } else {
+                        Log.i(TAG, "NAV_PAGE_START host=${Uri.parse(url).host}")
+                    }
+                }
 
                 if (s == session) {
                     setLoading(true)
@@ -523,6 +554,7 @@ class BrowserActivity : AppCompatActivity() {
                     updateAddress()
                 }
 
+                navigationRequestedAt.remove(s)
                 Log.i(TAG, "Page stop success=$success")
             }
         }
@@ -530,7 +562,17 @@ class BrowserActivity : AppCompatActivity() {
         s.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onFirstContentfulPaint(s: GeckoSession) {
                 if (!closed && s == sessions.lastOrNull() && navigationStartedAt > 0) {
-                    Log.i(TAG, "First page content after ${SystemClock.elapsedRealtime() - navigationStartedAt}ms")
+                    val now = SystemClock.elapsedRealtime()
+                    val pageStartedElapsed = now - navigationStartedAt
+                    val requestedAt = navigationRequestedAt[s]
+                    val requestElapsed = requestedAt?.let { now - it }
+                    Log.i(
+                        TAG,
+                        "NAV_FIRST_CONTENTFUL_PAINT " +
+                            "pageStartToPaint=${pageStartedElapsed}ms " +
+                            (requestElapsed?.let { "requestToPaint=${it}ms" } ?: "")
+                    )
+                    navigationRequestedAt.remove(s)
                 }
             }
 
@@ -763,6 +805,15 @@ class BrowserActivity : AppCompatActivity() {
         setLoading(true)
         address.setText(url, false)
         gecko.requestFocus()
+        // For external intents this may be the first navigation, before onResume runs.
+        // warmUp() is idempotent and skips preallocation when Android reports low memory.
+        BrowserApp.warmUpIfMemoryAllows(this, "navigation")
+        navigationRequestedAt[session] = SystemClock.elapsedRealtime()
+        Log.i(
+            TAG,
+            "NAV_REQUEST host=${Uri.parse(url).host} " +
+                "restore=${restore != null} sessionOpen=${session.isOpen}"
+        )
         if (restore != null) {
             try {
                 val state = GeckoSession.SessionState.fromString(restore)
@@ -853,6 +904,7 @@ class BrowserActivity : AppCompatActivity() {
         backgroundDiscards.remove(s)
         savedStates.remove(s)
         savedStateUrls.remove(s)
+        navigationRequestedAt.remove(s)
     }
 
     private fun disposeSession(s: GeckoSession) {
@@ -1976,6 +2028,11 @@ class BrowserActivity : AppCompatActivity() {
 
         resumed = true
         pausedForBackground = false
+        // Only prewarm from the native home screen. When a page is already open,
+        // do not allocate an extra content process just because the app resumed.
+        if (deferredVisit == null && currentUrl().isBlank()) {
+            BrowserApp.warmUpIfMemoryAllows(this, "activity-resume-home")
+        }
         resetRemoteControls()
         extensionPermissions.attach()
         val deferred = deferredVisit
@@ -2103,6 +2160,14 @@ class BrowserActivity : AppCompatActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
 
+        val memory = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+        Log.i(
+            TAG,
+            "MEMORY_TRIM level=$level lowMemory=${memory.lowMemory} " +
+                "available=${memory.availMem / 1048576}MiB"
+        )
+
         if (
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -2119,6 +2184,7 @@ class BrowserActivity : AppCompatActivity() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        Log.w(TAG, "MEMORY_LOW callback received")
         releaseBackgroundWindows()
         releaseHiddenPage()
 
