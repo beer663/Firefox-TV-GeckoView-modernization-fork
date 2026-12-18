@@ -311,11 +311,9 @@ class BrowserActivity : AppCompatActivity() {
             }
         }
 
-        val saved = state?.getString("page")
-
-        if (!saved.isNullOrBlank()) {
-            load(saved)
-        } else if (!handleIntent(intent)) {
+        // A normal browser launch always starts on the native bookmarks homepage.
+        // Only explicit VIEW/SEND intents should bypass it and open a supplied URL.
+        if (!handleIntent(intent)) {
             showHome()
         }
 
@@ -2020,7 +2018,13 @@ class BrowserActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIntent(intent)
+
+        // The activity uses singleTask. When the user relaunches Firefox TV
+        // from the launcher, Android can deliver MAIN here instead of creating
+        // a new Activity. Return to the bookmarks homepage in that case.
+        if (!handleIntent(intent) && intent.action == Intent.ACTION_MAIN) {
+            showHome()
+        }
     }
 
     override fun onResume() {
