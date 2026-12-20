@@ -263,6 +263,8 @@ public final class WebViewProvider {
         private boolean desktopMode;
         private boolean bridgeReady;
         private boolean documentLoaded;
+        // Set when Gecko's content process crashed or was killed by Android.
+        private boolean pendingRecovery;
 
         private final NavigationGate navigationGate =
                 new NavigationGate(
@@ -837,17 +839,15 @@ public final class WebViewProvider {
                         @Override
                         public void onCrash(@NonNull GeckoSession session) {
                             Log.e(TAG, "GECKO_CONTENT_CRASHED");
-                            Toast.makeText(getContext(),
-                                    "GeckoView content process crashed. Please report this.",
-                                    Toast.LENGTH_LONG).show();
+                            pendingRecovery = true;
+                            recoverIfVisible();
                         }
 
                         @Override
                         public void onKill(@NonNull GeckoSession session) {
                             Log.e(TAG, "GECKO_CONTENT_KILLED");
-                            Toast.makeText(getContext(),
-                                    "GeckoView content process was killed. Please report this.",
-                                    Toast.LENGTH_LONG).show();
+                            pendingRecovery = true;
+                            recoverIfVisible();
                         }
 
                         @Override
@@ -1063,6 +1063,80 @@ public final class WebViewProvider {
             navigationGate.release();
         }
 
+        // Mom Browser fix: after Gecko's content process dies (crash, or Android
+        // killing it under memory pressure) the GeckoSession is closed and unusable
+        // until it is opened again. Without this, page loads silently do nothing
+        // until the whole app is force closed.
+        private void recoverIfVisible() {
+            if (
+                    !destroyed
+                            && isAttachedToWindow()
+                            && hasWindowFocus()
+            ) {
+                recoverSession(true);
+            }
+            // otherwise recovery happens when the app comes back (onStart/onResume)
+            // or on the next page load.
+        }
+
+        private void recoverSession(
+                boolean reloadCurrentPage) {
+
+            if (destroyed) return;
+
+            pendingRecovery = false;
+
+            final String urlToReload = currentUrl;
+
+            Log.w(TAG, "GECKO_SESSION_RECOVERY reload="
+                    + reloadCurrentPage);
+
+            pagePort = null;
+            pendingCommands.clear();
+            documentLoaded = false;
+
+            releaseSession();
+
+            if (!geckoSession.isOpen()) {
+                geckoSession.open(
+                        runtime(getContext()));
+            }
+
+            setSession(geckoSession);
+
+            bridgeResult.accept(
+                    extension -> {
+                        if (destroyed) return;
+
+                        geckoSession
+                                .getWebExtensionController()
+                                .setMessageDelegate(
+                                        extension,
+                                        bridgeDelegate,
+                                        "tvPageControls");
+                    },
+                    error -> Log.e(
+                            TAG,
+                            "TV page controls could not restart",
+                            error));
+
+            geckoSession.setActive(true);
+
+            if (
+                    reloadCurrentPage
+                            && urlToReload != null
+                            && (
+                                    urlToReload.startsWith(
+                                            "https://")
+                                            || urlToReload.startsWith(
+                                                    "http://")
+                            )
+            ) {
+                geckoSession.loadUri(
+                        urlToReload);
+            }
+        }
+
         @Override
         protected void onFocusChanged(
                 boolean gainFocus,
@@ -1126,6 +1200,14 @@ public final class WebViewProvider {
                 return;
             }
 
+            if (
+                    !destroyed
+                            && (pendingRecovery
+                            || !geckoSession.isOpen())
+            ) {
+                recoverSession(false);
+            }
+
             currentUrl = url;
 
             Log.i(TAG, "GECKO_LOAD_REQUEST host=" + Uri.parse(url).getHost()
@@ -1185,6 +1267,10 @@ public final class WebViewProvider {
             updateDiagnosticsSampling();
 
             if (!destroyed) {
+                if (pendingRecovery) {
+                    recoverSession(true);
+                }
+
                 geckoSession.setFocused(
                         hasFocus());
             }
@@ -1193,7 +1279,11 @@ public final class WebViewProvider {
         @Override
         public void onStart() {
             if (!destroyed) {
-                geckoSession.setActive(true);
+                if (pendingRecovery) {
+                    recoverSession(true);
+                } else {
+                    geckoSession.setActive(true);
+                }
             }
         }
 
@@ -1308,6 +1398,13 @@ public final class WebViewProvider {
                 @NonNull Session session) {
 
             if (destroyed) return;
+
+            if (
+                    pendingRecovery
+                            || !geckoSession.isOpen()
+            ) {
+                recoverSession(false);
+            }
 
             boundSession = session;
 
