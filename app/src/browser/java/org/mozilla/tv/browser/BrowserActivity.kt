@@ -311,10 +311,22 @@ class BrowserActivity : AppCompatActivity() {
             }
         }
 
-        // A normal browser launch always starts on the native bookmarks homepage.
-        // Only explicit VIEW/SEND intents should bypass it and open a supplied URL.
+        // A normal browser launch starts on the native bookmarks homepage, unless the
+        // browser was left less than 8 seconds ago (closed or backed out of by
+        // accident): then the last page is reopened.
+        // Explicit VIEW/SEND intents always open the URL they supply.
         if (!handleIntent(intent)) {
-            showHome()
+            val lastPage = lastLeftUrl
+
+            if (
+                state == null &&
+                reopenedQuickly() &&
+                Uri.parse(lastPage).scheme in listOf("http", "https")
+            ) {
+                load(lastPage)
+            } else {
+                showHome()
+            }
         }
 
         updateButtons()
@@ -2023,7 +2035,8 @@ class BrowserActivity : AppCompatActivity() {
         // from the launcher, Android can deliver MAIN here instead of creating
         // a new Activity. Return to the bookmarks homepage in that case.
         if (!handleIntent(intent) && intent.action == Intent.ACTION_MAIN) {
-            showHome()
+            // Reopened within 8 seconds of leaving: stay on the last page.
+            if (!reopenedQuickly()) showHome()
         }
     }
 
@@ -2111,6 +2124,22 @@ class BrowserActivity : AppCompatActivity() {
 
         updateKeepAwake()
         super.onPause()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            lastLeftAt = SystemClock.elapsedRealtime()
+            lastLeftUrl = if (sessions.isNotEmpty()) currentUrl() else ""
+        }
+
+        super.onStop()
+    }
+
+    private fun reopenedQuickly(): Boolean {
+        val left = lastLeftAt
+
+        return left != 0L &&
+            SystemClock.elapsedRealtime() - left < RETURN_HOME_AFTER_MS
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -2298,5 +2327,15 @@ class BrowserActivity : AppCompatActivity() {
         private const val MAX_WINDOWS = 1
 
         private val WORKER = Executors.newSingleThreadExecutor()
+
+        // If the browser is reopened within this time after it was left (closed or
+        // backed out of by accident), it returns to the last page instead of showing
+        // the bookmarks homepage.
+        private const val RETURN_HOME_AFTER_MS = 8000L
+
+        // Kept in the companion so they survive the activity being closed and
+        // recreated while the app process is still alive.
+        @Volatile private var lastLeftAt = 0L
+        @Volatile private var lastLeftUrl = ""
     }
 }

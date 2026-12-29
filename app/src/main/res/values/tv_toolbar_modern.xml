@@ -10,7 +10,7 @@
 
     <style name="TvModernButton" parent="Widget.AppCompat.Button.Borderless">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_height">42dp</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:minHeight">0dp</item>
         <item name="android:paddingStart">14dp</item>
@@ -33,8 +33,8 @@
     </style>
 
     <style name="TvModernIconButton" parent="Widget.AppCompat.ImageButton">
-        <item name="android:layout_width">48dp</item>
-        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_width">42dp</item>
+        <item name="android:layout_height">42dp</item>
         <item name="android:layout_marginStart">8dp</item>
         <item name="android:background">@drawable/tv_modern_button_background</item>
         <item name="android:backgroundTint">@null</item>
@@ -42,7 +42,7 @@
         <item name="android:stateListAnimator">@null</item>
         <item name="android:tint">@color/tv_modern_control_text</item>
         <item name="android:scaleType">centerInside</item>
-        <item name="android:padding">12dp</item>
+        <item name="android:padding">10dp</item>
         <item name="android:focusable">true</item>
         <item name="android:focusableInTouchMode">true</item>
         <item name="android:defaultFocusHighlightEnabled">false</item>
